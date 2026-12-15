@@ -125,3 +125,7 @@ class TestForecast:
         payload = _forecast_payload()
         payload["targets"][0]["ts_utc"] = "2026-02-10T00:00:00"
         assert client.post("/forecast", json=payload).status_code == 422
+
+    def test_forecast_accepts_full_day_ahead_but_not_more(self, client):
+        assert client.post("/forecast", json=_forecast_payload(n_targets=48)).status_code == 200
+        assert client.post("/forecast", json=_forecast_payload(n_targets=49)).status_code == 422

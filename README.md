@@ -160,7 +160,7 @@ Interactive API docs at `http://localhost:8000/docs`.
 
 | Endpoint | Input | Use |
 |---|---|---|
-| `POST /forecast` | `history`: observed `{ts_utc, nd_mw}` covering 336 to 48 half-hours before each target; `targets`: `{ts_utc, temperature_2m, wind_speed_10m, cloud_cover}` per period to forecast (max 96) | Recommended. Features are computed server-side. |
+| `POST /forecast` | `history`: observed `{ts_utc, nd_mw}` covering 336 to 48 half-hours before each target; `targets`: `{ts_utc, temperature_2m, wind_speed_10m, cloud_cover}` per period to forecast (max 48, i.e. one day past the last observation) | Recommended. Features are computed server-side. |
 | `POST /predict` | Up to 96 rows of the 15 engineered features | Kept for existing clients; the caller must compute features itself. |
 | `GET /health`, `GET /ping`, `POST /invocations` | | Health checks and the SageMaker container contract. |
 

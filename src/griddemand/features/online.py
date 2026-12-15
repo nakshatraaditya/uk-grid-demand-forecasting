@@ -19,6 +19,11 @@ from griddemand.features.build import FEATURE_COLS, HORIZON, TARGET, compute_fea
 WEATHER_COLS = ["temperature_2m", "wind_speed_10m", "cloud_cover"]
 # lag_336 reaches back one week; rolling stats need 48 periods ending HORIZON back.
 MAX_LOOKBACK = 336
+# Upper bound on first-to-last timestamp across history and targets. The API
+# accepts at most 2,000 history rows and HORIZON targets, so a contiguous
+# request spans ~2,050 periods; anything wider is sparse junk that would make
+# compute_features allocate a huge 30-minute grid (memory exhaustion).
+MAX_SPAN_PERIODS = 2_100
 
 
 class FeatureError(ValueError):
@@ -27,8 +32,10 @@ class FeatureError(ValueError):
 
 def _as_utc(series: pd.Series) -> pd.Series:
     ts = pd.to_datetime(series, utc=True)
-    if (ts.dt.minute % 30 != 0).any() or (ts.dt.second != 0).any():
-        raise FeatureError("timestamps must fall on half-hour boundaries")
+    # Comparing with the floored value also catches sub-second parts (".500Z"),
+    # which would otherwise miss the 30-minute grid and silently drop a target.
+    if (ts != ts.dt.floor("30min")).any():
+        raise FeatureError("timestamps must fall exactly on half-hour boundaries")
     return ts
 
 
@@ -54,6 +61,14 @@ def build_forecast_features(history: pd.DataFrame, targets: pd.DataFrame) -> pd.
         raise FeatureError("targets have duplicate timestamps")
     if tgt["ts_utc"].isin(hist["ts_utc"]).any():
         raise FeatureError("targets overlap observed history; forecast only unobserved periods")
+
+    first = min(hist["ts_utc"].min(), tgt["ts_utc"].min())
+    last = max(hist["ts_utc"].max(), tgt["ts_utc"].max())
+    if (last - first) / pd.Timedelta(minutes=30) > MAX_SPAN_PERIODS:
+        raise FeatureError(
+            f"history and targets span more than {MAX_SPAN_PERIODS} half-hours; "
+            "send only the recent history the forecast needs"
+        )
 
     frame = pd.concat([hist, tgt], ignore_index=True).sort_values("ts_utc")
     for col in WEATHER_COLS:

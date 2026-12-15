@@ -55,7 +55,9 @@ class ForecastRequest(BaseModel):
         min_length=48, max_length=2_000,
         description="Observed half-hourly demand; must cover 336 to 48 periods before each target",
     )
-    targets: list[WeatherForecast] = Field(min_length=1, max_length=96)
+    # Each target needs observed demand from HORIZON (48) periods before it, so
+    # a request can forecast at most the next 48 half-hours past its history.
+    targets: list[WeatherForecast] = Field(min_length=1, max_length=48)
 
 
 class ForecastPoint(BaseModel):

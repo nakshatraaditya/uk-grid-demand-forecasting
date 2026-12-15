@@ -51,3 +51,19 @@ def test_timestamps_must_be_half_hourly():
     targets["ts_utc"] = targets["ts_utc"] + pd.Timedelta(minutes=7)
     with pytest.raises(FeatureError, match="half-hour"):
         build_forecast_features(df.iloc[:-48][["ts_utc", TARGET]], targets)
+
+
+def test_fractional_seconds_are_rejected():
+    df = frame()
+    targets = df.tail(1).copy()
+    targets["ts_utc"] = targets["ts_utc"] + pd.Timedelta(milliseconds=500)
+    with pytest.raises(FeatureError, match="half-hour"):
+        build_forecast_features(df.iloc[:-48][["ts_utc", TARGET]], targets)
+
+
+def test_huge_timestamp_span_is_rejected_before_building_grid():
+    df = frame()
+    history = df.iloc[:-48][["ts_utc", TARGET]].copy()
+    history.loc[history.index[0], "ts_utc"] = pd.Timestamp("1900-01-01", tz="UTC")
+    with pytest.raises(FeatureError, match="span more than"):
+        build_forecast_features(history, df.tail(48))
