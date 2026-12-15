@@ -91,3 +91,37 @@ class TestPredict:
     def test_empty_rows_rejected_with_422(self, client):
         r = client.post("/predict", json={"rows": []})
         assert r.status_code == 422
+
+def _forecast_payload(n_history: int = 400, n_targets: int = 4) -> dict:
+    ts = pd.date_range("2026-02-01", periods=n_history + n_targets, freq="30min", tz="UTC")
+    demand = 30000 + 8000 * np.sin(2 * np.pi * np.arange(len(ts)) / 48)
+    return {
+        "history": [
+            {"ts_utc": t.isoformat(), "nd_mw": float(d)}
+            for t, d in zip(ts[:n_history], demand[:n_history], strict=True)
+        ],
+        "targets": [
+            {"ts_utc": t.isoformat(), "temperature_2m": 15.0, "wind_speed_10m": 10.0, "cloud_cover": 50.0}
+            for t in ts[n_history:]
+        ],
+    }
+
+
+class TestForecast:
+    def test_forecast_from_raw_history(self, client):
+        r = client.post("/forecast", json=_forecast_payload())
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert len(body["forecast"]) == 4
+        assert all(15000 < p["demand_mw"] < 45000 for p in body["forecast"])
+        assert body["model_version"] != "None"
+
+    def test_forecast_rejects_short_history(self, client):
+        r = client.post("/forecast", json=_forecast_payload(n_history=100))
+        assert r.status_code == 422
+        assert "not enough history" in r.text
+
+    def test_forecast_requires_timezone(self, client):
+        payload = _forecast_payload()
+        payload["targets"][0]["ts_utc"] = "2026-02-10T00:00:00"
+        assert client.post("/forecast", json=payload).status_code == 422

@@ -9,8 +9,12 @@ from fastapi.responses import PlainTextResponse, RedirectResponse
 
 from griddemand import config
 from griddemand.features.build import FEATURE_COLS
+from griddemand.features.online import FeatureError, build_forecast_features
 from griddemand.models.registry import champion_version, load_champion
 from griddemand.serving.schemas import (
+    ForecastPoint,
+    ForecastRequest,
+    ForecastResponse,
     HealthResponse,
     PredictRequest,
     PredictResponse,
@@ -70,7 +74,34 @@ def health() -> HealthResponse:
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(request: PredictRequest) -> PredictResponse:
+    """Score pre-computed feature rows (kept for existing clients; prefer /forecast)."""
     return _run_prediction(request)
+
+
+@app.post("/forecast", response_model=ForecastResponse)
+def forecast(request: ForecastRequest) -> ForecastResponse:
+    """Forecast from raw inputs: recent observed demand plus a weather forecast.
+
+    Features are computed server-side with the training feature code, so clients
+    never re-implement lags, rolling windows or calendar encodings.
+    """
+    if app.state.model is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    history = pd.DataFrame([h.model_dump() for h in request.history])
+    targets = pd.DataFrame([t.model_dump() for t in request.targets])
+    try:
+        feats = build_forecast_features(history, targets)
+    except FeatureError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    preds = app.state.model.predict(feats[FEATURE_COLS])
+    return ForecastResponse(
+        forecast=[
+            ForecastPoint(ts_utc=ts.to_pydatetime(), demand_mw=round(float(p), 1))
+            for ts, p in zip(feats["ts_utc"], preds, strict=True)
+        ],
+        model_name=config.MODEL_NAME,
+        model_version=str(app.state.model_version),
+    )
 
 
 # --- SageMaker container contract: GET /ping (200) + POST /invocations -------
