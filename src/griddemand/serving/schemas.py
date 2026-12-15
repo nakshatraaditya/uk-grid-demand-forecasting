@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from datetime import datetime
+
+from pydantic import AwareDatetime, BaseModel, Field
 
 
 class FeatureVector(BaseModel):
@@ -35,3 +37,35 @@ class PredictResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     model_loaded: bool
+
+class DemandObservation(BaseModel):
+    ts_utc: AwareDatetime
+    nd_mw: float = Field(gt=0, lt=100_000, description="Observed national demand (MW)")
+
+
+class WeatherForecast(BaseModel):
+    ts_utc: AwareDatetime = Field(description="Half-hour period to forecast (UTC)")
+    temperature_2m: float = Field(gt=-30, lt=45, description="National weighted °C")
+    wind_speed_10m: float = Field(ge=0, lt=200, description="km/h")
+    cloud_cover: float = Field(ge=0, le=100, description="%")
+
+
+class ForecastRequest(BaseModel):
+    history: list[DemandObservation] = Field(
+        min_length=48, max_length=2_000,
+        description="Observed half-hourly demand; must cover 336 to 48 periods before each target",
+    )
+    # Each target needs observed demand from HORIZON (48) periods before it, so
+    # a request can forecast at most the next 48 half-hours past its history.
+    targets: list[WeatherForecast] = Field(min_length=1, max_length=48)
+
+
+class ForecastPoint(BaseModel):
+    ts_utc: datetime
+    demand_mw: float
+
+
+class ForecastResponse(BaseModel):
+    forecast: list[ForecastPoint]
+    model_name: str
+    model_version: str

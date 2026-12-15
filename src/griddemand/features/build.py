@@ -30,7 +30,13 @@ def load_joined() -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def add_features(df: pd.DataFrame) -> pd.DataFrame:
+def compute_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Add every model feature to a demand/weather frame, keeping incomplete rows.
+
+    Rows whose lags reach before the start of the data come back with NaNs.
+    Training drops them (:func:`add_features`); serving uses this function
+    directly so the API computes features with exactly the training code.
+    """
     df = df.copy()
     full_grid = pd.date_range(df.ts_utc.min(), df.ts_utc.max(), freq="30min", tz="UTC")
     df = (
@@ -56,9 +62,12 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
 
     df["hour_sin"] = np.sin(2 * np.pi * df["hour"] / 24)
     df["hour_cos"] = np.cos(2 * np.pi * df["hour"] / 24)
-
-    df = df.dropna().reset_index(drop=True)
     return df
+
+
+def add_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Training features: :func:`compute_features` minus rows with any gap."""
+    return compute_features(df).dropna().reset_index(drop=True)
 
 
 FEATURE_COLS = [

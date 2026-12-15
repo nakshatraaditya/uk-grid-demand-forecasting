@@ -72,7 +72,7 @@ flowchart LR
 | CI/CD | GitHub Actions (lint → test → build → container smoke test) |
 | Deployment | Google Cloud Run (serverless, scale-to-zero) |
 | Monitoring | Evidently (data drift + performance degradation) |
-| Quality | pytest (53 tests, fully offline), ruff |
+| Quality | pytest (60 tests, fully offline), ruff |
 
 ## Key engineering decisions
 
@@ -84,6 +84,10 @@ flowchart LR
   grid so lags stay correct across data gaps. A dedicated test suite pins this down.
 - **Everything UTC, DST-aware.** UK settlement periods count from *local* midnight, so
   clock-change days have 46 or 50 periods. Calendar features use local wall-clock time.
+- **One feature pipeline for training and serving.** `POST /forecast` takes raw recent
+  demand plus a weather forecast and builds features with the same `compute_features`
+  used in training; a parity test asserts online and offline features are identical,
+  including across the March clock change.
 - **Train/serve decoupling.** The API loads `models:/griddemand-lgbm@champion` by alias;
   deploying a new model is a retrain, not a redeploy. Rollback is a one-line alias change.
 - **Immutable deployment artifact.** The champion is baked into the Docker image, so
@@ -94,7 +98,7 @@ flowchart LR
 ## Why LightGBM (and not Prophet, N-BEATS, or a TFT)
 
 Half-hourly UK demand is dominated by strong daily and weekly seasonality,
-public-holiday effects, and weather — patterns a well-featured gradient-booster
+weather and calendar effects — patterns a well-featured gradient-booster
 captures cheaply and interpretably.
 
 - **Prophet** handles seasonality out of the box but is univariate on regressors
@@ -120,12 +124,25 @@ candidate beats the seasonal-naive baseline on the same holdout.
 | Seasonal-naive (daily) | 7.83% | 1,995 | 11 months, chronological holdout |
 | **LightGBM champion** | **4.89%** | **1,205** | same |
 
+### Limitations of the headline number
+
+- **Weather is observed, not forecast.** Training and the holdout use Open-Meteo's
+  *archive* (what the weather turned out to be). A real day-ahead forecast only has a
+  weather *forecast*, so 4.9% MAPE is an upper bound on live accuracy; expect it to
+  degrade by however much the day-ahead weather forecast is wrong. The fix is to train
+  on Open-Meteo's historical-forecast archive, which records what was forecast at the time.
+- **No holiday feature.** Bank holidays look like ordinary weekdays to the model, even
+  though demand on them behaves more like a weekend. A UK bank-holiday flag is a cheap
+  next step.
+- The quality gate compares against the daily seasonal-naive forecast (`lag_48`) on the
+  same window; it does not yet compare against the previous champion.
+
 ## Quickstart
 
 ```bash
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-pytest -q                                             # 53 tests, offline
+pytest -q                                             # 60 tests, offline
 
 python scripts/backfill.py --years 2022 2023 2024 2025 2026
 python scripts/build_features.py
@@ -137,7 +154,22 @@ docker run -p 8000:8000 grid-demand-api
 curl localhost:8000/health
 ```
 
-Interactive API docs at `http://localhost:8000/docs`. Experiment history:
+Interactive API docs at `http://localhost:8000/docs`.
+
+### API
+
+| Endpoint | Input | Use |
+|---|---|---|
+| `POST /forecast` | `history`: observed `{ts_utc, nd_mw}` covering 336 to 48 half-hours before each target; `targets`: `{ts_utc, temperature_2m, wind_speed_10m, cloud_cover}` per period to forecast (max 48, i.e. one day past the last observation) | Recommended. Features are computed server-side. |
+| `POST /predict` | Up to 96 rows of the 15 engineered features | Kept for existing clients; the caller must compute features itself. |
+| `GET /health`, `GET /ping`, `POST /invocations` | | Health checks and the SageMaker container contract. |
+
+```bash
+# history = the last 8 days of observed demand, targets = tomorrow's weather forecast
+curl -X POST localhost:8000/forecast -H 'Content-Type: application/json' -d @request.json
+# {"forecast":[{"ts_utc":"2026-02-09T08:00:00Z","demand_mw":36995.3}, ...],
+#  "model_name":"griddemand-lgbm","model_version":"1"}
+``` Experiment history:
 `mlflow ui --backend-store-uri sqlite:///mlflow.db`.
 
 ## Operations
@@ -173,7 +205,7 @@ src/griddemand/
 ├── serving/             # FastAPI app + Pydantic schemas
 └── monitoring/          # Evidently drift + retrain decision
 scripts/                 # thin CLI entry points
-tests/                   # 53 offline, fixture-based tests
+tests/                   # 60 offline, fixture-based tests
 .github/workflows/ci.yml # lint · test · docker build · container smoke test
 Dockerfile
 ```

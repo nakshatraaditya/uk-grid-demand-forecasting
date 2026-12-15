@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  MLFLOW_DISABLE_TELEMETRY: "true"
+  DO_NOT_TRACK: "1"
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -66,6 +70,20 @@ jobs:
             -H 'Content-Type: application/json' \
             -d '{"rows":[{"lag_48":29500,"lag_96":30100,"lag_336":28800,"roll_mean_48":27400,"roll_max_48":33500,"roll_min_48":21800,"hour":18.0,"day_of_week":6,"is_weekend":1,"month":7,"hour_sin":-1.0,"hour_cos":0.0,"temperature_2m":19.0,"wind_speed_10m":14.0,"cloud_cover":45.0}]}' \
             | grep -q 'predictions_mw'
+          # /forecast computes features server-side from raw history + weather.
+          python - <<'PY' > forecast.json
+          import json, math
+          from datetime import datetime, timedelta, timezone
+          start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+          ts = [start + timedelta(minutes=30 * i) for i in range(404)]
+          hist = [{"ts_utc": t.isoformat(), "nd_mw": 30000 + 8000 * math.sin(2 * math.pi * i / 48)}
+                  for i, t in enumerate(ts[:400])]
+          tgt = [{"ts_utc": t.isoformat(), "temperature_2m": 9.0, "wind_speed_10m": 12.0, "cloud_cover": 60.0}
+                 for t in ts[400:]]
+          print(json.dumps({"history": hist, "targets": tgt}))
+          PY
+          curl -sf -X POST http://localhost:8000/forecast \
+            -H 'Content-Type: application/json' --data @forecast.json | grep -q 'demand_mw'
 
       - name: Container logs (always, for debugging)
         if: always()
